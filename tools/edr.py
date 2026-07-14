@@ -383,18 +383,31 @@ def edr_alerts(
             all_records.extend(shell.get("records") or [])
 
     if want_webshell:
-        web = query_webshell(hours=hours, limit=limit)
-        if web.get("error"):
-            errors.append(f"WebShell: {web['error']}")
-        else:
-            sections.append(web)
-            all_records.extend(web.get("records") or [])
+        # 剩余额度：总条数上限由 limit 控制
+        remain = max(0, limit - len(all_records)) if want_shell else limit
+        if remain > 0 or not want_shell:
+            web = query_webshell(hours=hours, limit=remain if want_shell else limit)
+            if web.get("error"):
+                errors.append(f"WebShell: {web['error']}")
+            else:
+                sections.append(web)
+                all_records.extend(web.get("records") or [])
+
+    # 总条数按提示词 limit 截断（优先保留前面类型中的记录）
+    if len(all_records) > limit:
+        keep = all_records[:limit]
+        kept_ids = {id(r) for r in keep}
+        for section in sections:
+            section["records"] = [r for r in (section.get("records") or []) if id(r) in kept_ids]
+            section["total"] = len(section["records"])
+        all_records = keep
 
     shell_total = next((s.get("total", 0) for s in sections if s.get("alert_type") == "rebound_shell"), 0)
     webshell_total = next((s.get("total", 0) for s in sections if s.get("alert_type") == "webshell"), 0)
 
     return {
         "hours": hours,
+        "limit": limit,
         "source": "信舱云主机安全 / 安全狗云眼",
         "total": len(all_records),
         "shell_total": shell_total,
@@ -403,7 +416,7 @@ def edr_alerts(
         "records": all_records,
         "errors": errors,
         "message": (
-            f"最近 {hours} 小时 EDR 告警合计 {len(all_records)} 条"
-            f"（反弹Shell {shell_total} / WebShell {webshell_total}）"
+            f"最近 {hours} 小时主机安全告警合计 {len(all_records)} 条"
+            f"（反弹Shell {shell_total} / WebShell {webshell_total}，上限 {limit}）"
         ),
     }

@@ -19,9 +19,37 @@ _SOC_SUCCESS_HINTS = (
 
 _SOC_IP_HINTS = ("攻击记录", "攻击日志", "有成功", "成功日志", "威胁攻击")
 
+_CN_NUM = {
+    "一": 1,
+    "两": 2,
+    "二": 2,
+    "三": 3,
+    "五": 5,
+    "十": 10,
+}
+
+
+def parse_record_limit(text: str) -> Optional[int]:
+    """从提示词解析条数：最近1条 / 最近十条 / 最新一条 等。"""
+    t = text or ""
+    if re.search(r"(最近|最新)\s*(一|1)\s*条|(最近|最新)一条", t):
+        return 1
+    m = re.search(r"(最近|最新)\s*(\d+)\s*条", t)
+    if m:
+        return max(1, min(100, int(m.group(2))))
+    m = re.search(r"(最近|最新)\s*([一两二三五十])\s*条", t)
+    if m:
+        return _CN_NUM.get(m.group(2), 1)
+    m = re.search(r"(?:查|拉取|输出|取)\s*(\d+)\s*条", t)
+    if m:
+        return max(1, min(100, int(m.group(1))))
+    return None
+
 
 def parse_time_window_hours(text: str) -> Optional[float]:
+    """从提示词解析时间窗；不会把「最近1条」误当成 1 小时。"""
     t = text or ""
+    # 先排除「N条」，避免「最近1条」被其它规则干扰
     m = re.search(r"(\d+)\s*分钟", t)
     if m:
         return max(1 / 60.0, int(m.group(1)) / 60.0)
@@ -30,19 +58,57 @@ def parse_time_window_hours(text: str) -> Optional[float]:
     m = re.search(r"(\d+(?:\.\d+)?)\s*小时", t)
     if m:
         return float(m.group(1))
-    if re.search(r"最近\s*1\s*小时|1\s*小时", t):
-        return 1.0
     if "24小时" in t or "24 小时" in t:
         return 24.0
+    # 仅当明确写出「小时」时认 1 小时（上面已覆盖）；不再对裸「最近」猜 1h
     return None
+
+
+def parse_query_scope(
+    text: str,
+    default_hours: float = 1.0,
+    default_limit: int = 30,
+) -> Dict[str, float]:
+    """
+    按提示词同时解析时间窗与条数。
+    - 只说「最近10条」：窗口默认 24 小时，limit=10
+    - 只说「最近半小时」：hours=0.5，limit 用默认
+    - 两者都说：都按提示词来
+    """
+    hours = parse_time_window_hours(text)
+    limit = parse_record_limit(text)
+    if hours is None and limit is not None:
+        hours = 24.0
+    elif hours is None:
+        hours = default_hours
+    if limit is None:
+        limit = default_limit
+    return {"hours": float(hours), "limit": int(limit)}
 
 
 def is_soc_success_window_query(text: str) -> bool:
     if not any(k in (text or "") for k in _SOC_SUCCESS_HINTS):
         return False
-    return parse_time_window_hours(text) is not None or any(
-        k in text for k in ("最近", "1小时", "半小时", "分钟")
-    )
+    # 处置闭环由专用路径处理，避免只出 SOC 报告
+    if any(
+        k in (text or "")
+        for k in (
+            "处置闭环",
+            "研判到封禁",
+            "询问是否封禁",
+            "恶意IP确认",
+            "恶意ip确认",
+            "研判-情报-封禁",
+            "研判→情报",
+            "日志研判",
+            "闭环处置",
+            "一键处置",
+        )
+    ):
+        return False
+    if parse_time_window_hours(text) is not None or parse_record_limit(text) is not None:
+        return True
+    return any(k in text for k in ("最近", "半小时", "分钟", "小时"))
 
 
 def is_soc_ip_attack_query(text: str) -> bool:
@@ -124,7 +190,7 @@ def _format_success_attacks_reply(data: dict) -> str:
 
     parts = [
         f"【SOC 攻击成功报告】最近 {window} 共 {total} 条攻击成功（{fp_line}）",
-        f"数据来源：{data.get('api') or data.get('source') or 'NGSOC'}",
+        f"数据来源：{data.get('source') or 'NGSOC'}",
         "",
     ]
     for i, rec in enumerate(data.get("records") or [], 1):
@@ -148,7 +214,9 @@ def _format_threat_reply(data: dict) -> str:
 
 
 def execute_soc_success_window(text: str, limit: int = 20) -> dict:
-    hours = parse_time_window_hours(text) or 1.0
+    scope = parse_query_scope(text, default_hours=1.0, default_limit=limit)
+    hours = scope["hours"]
+    limit = int(scope["limit"])
     dev_ip = ""
     m = re.search(r"探针\s*(\d{1,3}(?:\.\d{1,3}){3})", text)
     if m:
@@ -161,8 +229,8 @@ def execute_soc_success_window(text: str, limit: int = 20) -> dict:
                 "tool": "soc_api",
                 "arguments": {
                     "action": "soc_success_attacks",
-                    "api": "/api/v1/alarms/list",
                     "hours": hours,
+                    "limit": limit,
                     "dev_ip": dev_ip,
                 },
                 "result_preview": json.dumps(result, ensure_ascii=False)[:500],

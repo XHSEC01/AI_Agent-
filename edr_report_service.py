@@ -1,10 +1,10 @@
-"""EDR 告警报告：直连云眼 API 格式化输出，禁止 LLM 省略告警字段。"""
+"""主机安全告警报告：直连云眼 API 格式化输出，禁止 LLM 省略告警字段。"""
 from __future__ import annotations
 
 import json
-import re
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Tuple
 
+from app.soc_report_service import parse_query_scope, parse_record_limit, parse_time_window_hours
 from app.tools import edr
 
 _EDR_HINTS = ("EDR", "edr", "云眼", "信舱", "主机安全", "安全狗")
@@ -12,28 +12,10 @@ _SHELL_HINTS = ("反弹", "shell反弹", "反弹shell", "反弹 Shell", "rebound
 _WEBSHELL_HINTS = ("webshell", "WebShell", "网页后门", "web后门")
 
 
-def parse_time_window_hours(text: str) -> Optional[float]:
-    t = text or ""
-    m = re.search(r"(\d+)\s*分钟", t)
-    if m:
-        return max(1 / 60.0, int(m.group(1)) / 60.0)
-    if "半小时" in t:
-        return 0.5
-    m = re.search(r"(\d+(?:\.\d+)?)\s*小时", t)
-    if m:
-        return float(m.group(1))
-    if re.search(r"最近\s*1\s*小时|1\s*小时", t):
-        return 1.0
-    if "24小时" in t or "24 小时" in t:
-        return 24.0
-    return None
-
-
 def _wanted_types(text: str) -> List[str]:
     t = text or ""
     wants: List[str] = []
     if any(k.lower() in t.lower() or k in t for k in _SHELL_HINTS) or "shell" in t.lower():
-        # 「shell反弹」「反弹shell」等
         if any(k in t for k in ("反弹", "Rebound", "rebound")) or "shell" in t.lower():
             wants.append("shell")
     if any(k.lower() in t.lower() or k in t for k in _WEBSHELL_HINTS):
@@ -46,7 +28,6 @@ def _wanted_types(text: str) -> List[str]:
 def is_edr_alert_query(text: str) -> bool:
     t = text or ""
     if not any(k in t for k in _EDR_HINTS):
-        # 允许直接说「检索最近1小时反弹shell和webshell」
         if not (any(k in t for k in _SHELL_HINTS + _WEBSHELL_HINTS) or "shell" in t.lower()):
             return False
     has_alert = any(
@@ -62,9 +43,9 @@ def is_edr_alert_query(text: str) -> bool:
     ) or "shell" in t.lower()
     if not has_alert:
         return False
-    return parse_time_window_hours(t) is not None or any(
-        k in t for k in ("最近", "1小时", "半小时", "分钟")
-    )
+    if parse_time_window_hours(t) is not None or parse_record_limit(t) is not None:
+        return True
+    return any(k in t for k in ("最近", "半小时", "分钟", "小时"))
 
 
 def _format_shell_line(idx: int, rec: dict) -> str:
@@ -109,12 +90,16 @@ def _format_webshell_line(idx: int, rec: dict) -> str:
 
 def format_edr_reply(data: dict) -> str:
     if data.get("error") and not data.get("sections"):
-        return f"【EDR 查询失败】{data['error']}"
+        return f"【主机安全查询失败】{data['error']}"
 
     hours = data.get("hours", 1)
-    window = f"{int(hours * 60)} 分钟" if hours < 1 else f"{hours} 小时"
+    limit = data.get("limit")
+    window = f"{int(hours * 60)} 分钟" if hours < 1 else f"{hours:g} 小时"
+    scope = f"时间窗 {window}"
+    if limit:
+        scope += f"，条数上限 {limit}"
     parts = [
-        f"【EDR 告警报告】最近 {window} 共 {data.get('total', 0)} 条"
+        f"【主机安全告警报告】{scope}，共 {data.get('total', 0)} 条"
         f"（反弹Shell {data.get('shell_total', 0)} / WebShell {data.get('webshell_total', 0)}）",
         f"数据来源：{data.get('source', '信舱云主机安全')}",
         "",
@@ -129,7 +114,6 @@ def format_edr_reply(data: dict) -> str:
         records = section.get("records") or []
         if atype == "rebound_shell":
             parts.append(f"## 反弹 Shell（{len(records)}）")
-            parts.append(f"接口：`{section.get('api', '')}`")
             parts.append("")
             if not records:
                 parts.append("未发现反弹 Shell 告警。")
@@ -139,7 +123,6 @@ def format_edr_reply(data: dict) -> str:
                 parts.append("")
         elif atype == "webshell":
             parts.append(f"## WebShell（{len(records)}）")
-            parts.append(f"接口：`{section.get('api', '')}`")
             parts.append("")
             if not records:
                 parts.append("未发现 WebShell 告警。")
@@ -148,14 +131,18 @@ def format_edr_reply(data: dict) -> str:
                 parts.append(_format_webshell_line(i, rec))
                 parts.append("")
 
-    parts.append("说明：以上来自 EDR 云眼 API 实查结果，请结合主机侧处置。")
+    parts.append("说明：以上来自主机安全实查结果，请结合主机侧处置。")
     return "\n".join(parts).strip()
 
 
 def execute_edr_alerts(text: str, limit: int = 50) -> dict:
-    hours = parse_time_window_hours(text) or 1.0
+    scope = parse_query_scope(text, default_hours=1.0, default_limit=limit)
+    hours = float(scope["hours"])
+    limit = int(scope["limit"])
     types = _wanted_types(text)
     result = edr.edr_alerts(hours=hours, alert_types=types, limit=limit)
+    result["limit"] = limit
+    window = f"{int(hours * 60)} 分钟" if hours < 1 else f"{hours:g} 小时"
     return {
         "reply": format_edr_reply(result),
         "tool_steps": [
@@ -164,7 +151,9 @@ def execute_edr_alerts(text: str, limit: int = 50) -> dict:
                 "arguments": {
                     "action": "edr_alerts",
                     "hours": hours,
+                    "limit": limit,
                     "alert_types": types,
+                    "scope": f"{window} / 最多 {limit} 条",
                 },
                 "result_preview": json.dumps(result, ensure_ascii=False)[:500],
                 "result": result,

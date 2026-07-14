@@ -12,6 +12,13 @@ from app.request_context import clear_request_context, set_request_context
 from app.guardrails_service import GuardrailsService, check_input_rules, check_output_leak
 from app.prompts import BLOCKED_REPLY, SYSTEM_PROMPT
 from app.block_service import enforce_block_api, execute_confirmed_block, is_confirmed_block_request
+from app.dispose_playbook_service import (
+    execute_dispose_playbook,
+    execute_playbook_confirmed_blocks,
+    is_dispose_playbook_query,
+    is_playbook_block_cancel,
+    is_playbook_block_confirm,
+)
 from app.threat_intel_service import (
     build_intel_response,
     enforce_threatbook_api,
@@ -187,6 +194,66 @@ class SecurityAgent:
                 "block_result": direct.get("block_result"),
             }
 
+        # 处置闭环：对上一轮待封禁列表回复「否」→ 取消
+        if is_playbook_block_cancel(user_input, messages):
+            reply = "【处置闭环】已取消封禁，未调用防火墙。"
+            _track_progress({"stage": "finish", "status": "done", "message": "已取消封禁"})
+            return {
+                "reply": reply,
+                "tool_steps": [],
+                "history": self._build_history(messages, reply),
+                "progress": early_progress,
+                "token_usage": _empty_usage(),
+                "threat_intel": None,
+                "block_result": None,
+            }
+
+        # 处置闭环：对上一轮待封禁恶意 IP 回复「是/确认封禁」→ 执行
+        if is_playbook_block_confirm(user_input, messages):
+            _track_progress(
+                {
+                    "stage": "guardrails",
+                    "status": "done",
+                    "message": "处置闭环确认封禁（不经过模型）",
+                }
+            )
+            direct = execute_playbook_confirmed_blocks(
+                user_input, messages=messages, on_progress=_track_progress
+            )
+            _track_progress({"stage": "finish", "status": "done", "message": "处置闭环封禁结束"})
+            return {
+                "reply": direct["reply"],
+                "tool_steps": direct["tool_steps"],
+                "history": self._build_history(messages, direct["reply"]),
+                "progress": early_progress,
+                "token_usage": _empty_usage(),
+                "threat_intel": direct.get("threat_intel"),
+                "block_result": direct.get("block_result"),
+            }
+
+        # 处置闭环：日志研判 → 情报分析 → 询问封禁（优先于单独查攻击成功）
+        if is_dispose_playbook_query(user_input):
+            _track_progress(
+                {
+                    "stage": "guardrails",
+                    "status": "done",
+                    "message": "处置闭环：日志研判 → 情报 → 封禁确认",
+                }
+            )
+            direct = execute_dispose_playbook(
+                user_input, on_progress=_track_progress
+            )
+            _track_progress({"stage": "finish", "status": "done", "message": "处置闭环报告已生成"})
+            return {
+                "reply": direct["reply"],
+                "tool_steps": direct["tool_steps"],
+                "history": self._build_history(messages, direct["reply"]),
+                "progress": early_progress,
+                "token_usage": _empty_usage(),
+                "threat_intel": direct.get("threat_intel"),
+                "block_result": direct.get("block_result"),
+            }
+
         # SOC 攻击成功（按时间窗口）：直连 SOC API，完整输出误报研判/数据包
         if is_soc_success_window_query(user_input):
             _track_progress(
@@ -225,7 +292,7 @@ class SecurityAgent:
                 {
                     "stage": "guardrails",
                     "status": "done",
-                    "message": "EDR 告警查询直连云眼 API（不经过模型）",
+                    "message": "主机安全告警直连查询（按提示词解析时间窗/条数）",
                 }
             )
             _track_progress(
@@ -233,12 +300,17 @@ class SecurityAgent:
                     "stage": "tool",
                     "status": "running",
                     "tool": "edr_api",
-                    "message": "正在查询 EDR 反弹Shell/WebShell 告警…",
+                    "message": "正在按提示词查询主机安全告警…",
                 }
             )
-            direct = execute_edr_alerts(user_input, limit=50)
+            direct = execute_edr_alerts(user_input)
             _track_progress(
-                {"stage": "tool", "status": "done", "tool": "edr_api", "message": "EDR 查询完成"}
+                {
+                    "stage": "tool",
+                    "status": "done",
+                    "tool": "edr_api",
+                    "message": "主机安全查询完成",
+                }
             )
             _track_progress({"stage": "finish", "status": "done", "message": "报告已生成"})
             return {
