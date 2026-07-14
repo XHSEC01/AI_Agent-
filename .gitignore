@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.venv/
+.venv*/
+venv/
+env/
+
+# Secrets & local data
+config.json
+.env
+.env.*
+!.env.example
+data/*.db
+*.log
+
+# IDE / OS
+.idea/
+.vscode/
+.cursor/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Legacy / proprietary (never commit)
+soc/
+socandzabbix/
+威胁情报/
+ip封禁/
+*.docx
+*.xlsx
+sdog.py
+
+# Build
+dist/
+build/
+*.egg-info/

@@ -1,0 +1,30 @@
+.git
+.venv
+.venv311
+__pycache__
+**/__pycache__
+*.pyc
+*.pyo
+*.pyd
+.Python
+.env
+*.log
+data/*.db
+.cursor
+agent-transcripts
+terminals
+canvases
+
+# 大文件 / 无关目录
+*.docx
+*.png
+*.xlsx
+*.md
+soc/
+socandzabbix/
+威胁情报/
+ip封禁/
+app/1.md
+
+# 本机密钥文件不打进镜像（运行时挂载）
+config.json

@@ -1,0 +1,13 @@
+fastapi>=0.100.0
+uvicorn[standard]>=0.27.0
+requests>=2.31.0
+pydantic>=2.0.0
+langchain>=0.2.0,<0.3.0
+langchain-core>=0.2.0,<0.3.0
+langchain-openai>=0.1.0,<0.2.0
+langchain-community>=0.2.0,<0.3.0
+openai>=1.30.0
+
+# NeMo Guardrails（需 Python 3.9+；Windows 还需安装 Visual C++ Build Tools）
+# 可选: pip install "nemoguardrails>=0.10.1,<0.11"
+# nemoguardrails>=0.10.1,<0.11; python_version >= "3.9"
